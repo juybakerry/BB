@@ -1,0 +1,1593 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#121316" />
+<meta name="description" content="ระบบบริหารบัญชีลูกหนี้และติดตามการชำระเงิน" />
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="apple-touch-icon" href="icon-192.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="บัญชีลูกหนี้" />
+<title>ระบบบัญชีลูกหนี้</title>
+<style>html,body{margin:0;background:#121316;height:100%}#root{min-height:100%}</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+  // Safety net: if the app hasn't rendered anything after a few seconds
+  // (e.g. no internet connection to reach the CDN scripts this app needs),
+  // show a visible message instead of a silent black screen.
+  window.addEventListener("error", function (e) {
+    var root = document.getElementById("root");
+    if (root && !root.hasChildNodes()) showFallback(e.message);
+  });
+  setTimeout(function () {
+    var root = document.getElementById("root");
+    if (root && !root.hasChildNodes()) showFallback(null);
+  }, 6000);
+  function showFallback(errMsg) {
+    var root = document.getElementById("root");
+    if (!root) return;
+    root.innerHTML =
+      '<div style="color:#eee;background:#121316;min-height:100vh;padding:24px;' +
+      'font-family:sans-serif;font-size:14px;line-height:1.7;box-sizing:border-box">' +
+      '<b style="color:#e5484d;font-size:16px">แอปโหลดไม่สำเร็จ</b><br/><br/>' +
+      "แอปนี้ต้องมีอินเทอร์เน็ตเชื่อมต่ออยู่ตอนเปิด (โหลด React จาก unpkg.com) " +
+      "ลองตรวจสอบสัญญาณอินเทอร์เน็ตแล้วรีเฟรชหน้านี้อีกครั้ง<br/><br/>" +
+      (errMsg ? "ข้อความ error: " + errMsg + "<br/><br/>" : "") +
+      "ถ้าเปิด Developer Console ได้ (กด F12 บนคอม หรือดูเมนู 'ตรวจสอบ/Inspect' " +
+      "บนมือถือ) จะเห็นข้อความ error สีแดงในแท็บ Console ที่ช่วยวินิจฉัยได้แม่นยำขึ้น" +
+      "</div>";
+  }
+</script>
+
+<!--
+  ====================== ตั้งค่า Firebase (ทางเลือก) ======================
+  เว้นว่างไว้แบบนี้ได้เลย แอปจะทำงานปกติแต่เก็บข้อมูลแยกในแต่ละเครื่อง
+  ถ้าอยากให้ข้อมูลซิงก์ข้ามอุปกรณ์ (แนะนำ) ให้ทำตาม README.md แล้ววางค่า
+  ที่ได้จาก Firebase Console ใส่แทนที่ค่าว่างด้านล่างนี้
+-->
+<script>
+  window.FIREBASE_CONFIG = {
+    apiKey: "",
+    authDomain: "",
+    projectId: "",
+    storageBucket: "",
+    messagingSenderId: "",
+    appId: "",
+  };
+</script>
+
+<!-- ตัวช่วยเชื่อมต่อ Firebase (โหลดเฉพาะเมื่อกรอกค่าด้านบนแล้ว) -->
+<script type="module">
+  window.__storageReady = (async () => {
+    let db = null, firestoreEnabled = false, fns = null;
+    try {
+      const cfg = window.FIREBASE_CONFIG || {};
+      if (cfg.apiKey) {
+        const { initializeApp } = await import("https://www.gstatic.com/firebasejs/10.13.0/firebase-app.js");
+        const firestoreMod = await import("https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js");
+        const app = initializeApp(cfg);
+        db = firestoreMod.getFirestore(app);
+        fns = firestoreMod;
+        firestoreEnabled = true;
+      }
+    } catch (e) {
+      console.warn("Firebase not configured or failed to load — using localStorage only.", e);
+      firestoreEnabled = false;
+    }
+    window.dbStorage = {
+      isSynced: () => firestoreEnabled,
+      async get(key, shared) {
+        if (shared && firestoreEnabled) {
+          const snap = await fns.getDoc(fns.doc(db, "debtsys", key));
+          if (!snap.exists()) return null;
+          return { key, value: snap.data().value, shared: true };
+        }
+        const raw = localStorage.getItem("debtsys:" + key);
+        if (raw === null) return null;
+        return { key, value: raw, shared: !!shared };
+      },
+      async set(key, value, shared) {
+        if (shared && firestoreEnabled) {
+          await fns.setDoc(fns.doc(db, "debtsys", key), { value, updatedAt: Date.now() });
+          return { key, value, shared: true };
+        }
+        localStorage.setItem("debtsys:" + key, value);
+        return { key, value, shared: !!shared };
+      },
+      async subscribe(key, shared, onChange) {
+        if (!shared || !firestoreEnabled) return null;
+        return fns.onSnapshot(fns.doc(db, "debtsys", key), (snap) => {
+          if (snap.exists()) onChange(snap.data().value);
+        });
+      },
+    };
+    return true;
+  })();
+</script>
+
+<!-- React (จาก CDN — ไม่ต้องติดตั้งอะไรเลย แค่มีอินเทอร์เน็ตตอนเปิดหน้านี้) -->
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<script type="text/plain" id="app-source">
+const { useState, useEffect, useMemo, useRef, Component } = React;
+
+// storage: mirrors the same get/set/subscribe API used by the app logic below,
+// backed by window.dbStorage (set up by the Firebase helper script above).
+const storage = {
+  async initStorage() { await window.__storageReady; return window.dbStorage.isSynced(); },
+  get: (key, shared) => window.dbStorage.get(key, shared),
+  set: (key, value, shared) => window.dbStorage.set(key, value, shared),
+  subscribe: (key, shared, cb) => window.dbStorage.subscribe(key, shared, cb),
+};
+
+// Simple emoji-based stand-ins for icons (no icon library needed — keeps this
+// a single self-contained file, same idea as the bakery app).
+function makeIcon(symbol) {
+  return function IconStub({ size = 16, color, style }) {
+    return <span style={{ fontSize: size, lineHeight: 1, display: "inline-block", color, ...style }}>{symbol}</span>;
+  };
+}
+const Home = makeIcon("🏠"), Users = makeIcon("👥"), PlusCircle = makeIcon("➕"), FileClock = makeIcon("🕒"),
+      LogOut = makeIcon("🚪"), ChevronLeft = makeIcon("‹"), Phone = makeIcon("📞"), MapPin = makeIcon("📍"),
+      Search = makeIcon("🔍"), Wallet = makeIcon("💰"), CalendarClock = makeIcon("📅"), Edit3 = makeIcon("✎"),
+      UserCog = makeIcon("👤"), AlertTriangle = makeIcon("⚠️"), CircleDollarSign = makeIcon("฿"),
+      ClipboardList = makeIcon("📋"), Navigation = makeIcon("🧭"), MapIcon = makeIcon("🗺️"),
+      PhoneCall = makeIcon("☎️"), MessageSquare = makeIcon("💬"), FileSignature = makeIcon("📝"),
+      Paperclip = makeIcon("📎"), Footprints = makeIcon("👣"), Bell = makeIcon("🔔"), Settings = makeIcon("⚙️"),
+      BellRing = makeIcon("🔔");
+
+const PROFILE_KEY = "debtsys:profile";
+const DATA_KEY = "debtsys:data";
+const EMPTY_DATA = { debtors: [], accounts: [], payments: [], auditLogs: [], followUps: [], agreements: [], notificationSettings: { daysBefore: 3 }, users: [], settings: { googleMapsApiKey: "" } };
+
+const NOTI_META = {
+  overdue:     { label: "เกินกำหนดชำระ", color: "#e5484d" },
+  on_due:      { label: "ครบกำหนดวันนี้", color: "#f2a33c" },
+  before_due:  { label: "ใกล้ครบกำหนด",   color: "#f2c14e" },
+};
+
+const STATUS_META = {
+  normal:   { label: "ปกติ",        color: "#3ecf8e" },
+  due_soon: { label: "ใกล้ครบกำหนด", color: "#f2c14e" },
+  overdue:  { label: "เกินกำหนด",    color: "#e5484d" },
+  closed:   { label: "ปิดบัญชี",     color: "#6b7280" },
+};
+
+const ACTIVITY_META = {
+  call:        { label: "โทรศัพท์",    icon: PhoneCall },
+  field_visit: { label: "ลงพื้นที่",   icon: Footprints },
+  message:     { label: "ส่งข้อความ",  icon: MessageSquare },
+  other:       { label: "อื่นๆ",       icon: ClipboardList },
+};
+const RESULT_META = {
+  contacted: "ติดต่อได้",
+  no_answer: "ไม่รับสาย/ไม่พบ",
+  promised:  "รับปากจะชำระ",
+  refused:   "ปฏิเสธ/ผิดนัด",
+  other:     "อื่นๆ",
+};
+
+function uid(prefix) {
+  return prefix + "-" + Date.now().toString(36).toUpperCase().slice(-5) + Math.random().toString(36).slice(2, 5).toUpperCase();
+}
+function todayISO() { return new Date().toISOString().slice(0, 10); }
+function nowLocalInput() {
+  const d = new Date();
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
+}
+function fmtMoney(n) {
+  const v = Number(n) || 0;
+  return v.toLocaleString("th-TH", { maximumFractionDigits: 0 }) + " ฿";
+}
+function fmtDate(d) {
+  if (!d) return "-";
+  try { return new Date(d).toLocaleDateString("th-TH", { year: "2-digit", month: "short", day: "numeric" }); }
+  catch { return d; }
+}
+function fmtDateTime(d) {
+  if (!d) return "-";
+  try { return new Date(d).toLocaleString("th-TH", { year: "2-digit", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); }
+  catch { return d; }
+}
+function daysUntil(d) {
+  const diff = (new Date(d).setHours(0,0,0,0) - new Date().setHours(0,0,0,0)) / 86400000;
+  return Math.round(diff);
+}
+
+function loadGoogleMaps(apiKey) {
+  try {
+    if (!apiKey) return Promise.reject(new Error("no-key"));
+    if (typeof window === "undefined") return Promise.reject(new Error("no-window"));
+    if (window.google && window.google.maps) return Promise.resolve(window.google.maps);
+    if (window.__gmapsKey && window.__gmapsKey !== apiKey) {
+      // key changed since last load - a full page reload is required to apply the new key
+      window.__gmapsPromise = null;
+    }
+    window.__gmapsKey = apiKey;
+    if (window.__gmapsPromise) return window.__gmapsPromise;
+    window.__gmapsPromise = new Promise((resolve, reject) => {
+      try {
+        const cbName = "__gmapsCb_" + Date.now();
+        window[cbName] = () => { resolve(window.google.maps); delete window[cbName]; };
+        const script = document.createElement("script");
+        script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&callback=${cbName}`;
+        script.async = true;
+        script.onerror = () => reject(new Error("โหลด Google Maps ไม่สำเร็จ — ตรวจสอบ API key และการเปิดใช้งาน Maps JavaScript API"));
+        document.head.appendChild(script);
+      } catch (e) {
+        reject(e);
+      }
+    });
+    return window.__gmapsPromise;
+  } catch (e) {
+    return Promise.reject(e);
+  }
+}
+
+function genInstallments(account) {
+  const out = [];
+  const start = new Date(account.startDate);
+  for (let i = 1; i <= account.installmentCount; i++) {
+    const due = new Date(start);
+    if (account.interval === "weekly") due.setDate(due.getDate() + 7 * i);
+    else if (account.interval === "biweekly") due.setDate(due.getDate() + 14 * i);
+    else due.setMonth(due.getMonth() + i);
+    out.push({ no: i, dueDate: due.toISOString().slice(0, 10), amountDue: account.installmentAmount });
+  }
+  return out;
+}
+function allocate(account, payments) {
+  const insts = genInstallments(account);
+  const totalPaid = payments.filter(p => p.accountId === account.id).reduce((s, p) => s + Number(p.amount), 0);
+  let remaining = totalPaid;
+  const today = todayISO();
+  return insts.map(inst => {
+    const paid = Math.min(inst.amountDue, remaining);
+    remaining -= paid;
+    let status = "pending";
+    if (paid >= inst.amountDue) status = "paid";
+    else if (paid > 0) status = "partial";
+    else if (inst.dueDate < today) status = "overdue";
+    return { ...inst, amountPaid: paid, status };
+  });
+}
+function accountTotals(account, payments) {
+  const scheduled = account.installmentCount * account.installmentAmount;
+  const paid = payments.filter(p => p.accountId === account.id).reduce((s, p) => s + Number(p.amount), 0);
+  return { scheduled, paid, balance: Math.max(0, scheduled - paid) };
+}
+function daysSince(d) {
+  if (!d) return Infinity;
+  return Math.floor((Date.now() - new Date(d).getTime()) / 86400000);
+}
+function isEligibleForAnonymize(debtor, accounts) {
+  if (debtor.anonymizedAt) return false;
+  const myAccounts = accounts.filter(a => a.debtorId === debtor.id);
+  if (myAccounts.length === 0) return false;
+  if (myAccounts.some(a => !a.closedAt)) return false;
+  const lastClosed = myAccounts.reduce((max, a) => Math.max(max, new Date(a.closedAt).getTime()), 0);
+  return daysSince(new Date(lastClosed).toISOString()) >= 180;
+}
+
+function computeNotifications(debtors, accounts, payments, settings) {
+  const daysBefore = settings?.daysBefore ?? 3;
+  const out = [];
+  const debtorMap = new Map(debtors.map(d => [d.id, d]));
+  accounts.filter(a => !a.closedAt && debtorMap.has(a.debtorId)).forEach(acc => {
+    const debtor = debtorMap.get(acc.debtorId);
+    allocate(acc, payments).forEach(inst => {
+      if (inst.status === "paid") return;
+      const du = daysUntil(inst.dueDate);
+      let type = null;
+      if (du < 0) type = "overdue";
+      else if (du === 0) type = "on_due";
+      else if (du === daysBefore) type = "before_due";
+      if (type) out.push({ id: acc.id + "-" + inst.no, type, debtor, account: acc, installment: inst, daysUntil: du });
+    });
+  });
+  const order = { overdue: 0, on_due: 1, before_due: 2 };
+  return out.sort((a, b) => order[a.type] - order[b.type] || a.daysUntil - b.daysUntil);
+}
+
+function debtorStatus(debtor, accounts, payments) {
+  const accs = accounts.filter(a => a.debtorId === debtor.id && !a.closedAt);
+  if (accs.length === 0) return "closed";
+  let overdue = false, soon = false;
+  for (const acc of accs) {
+    for (const i of allocate(acc, payments)) {
+      if (i.status === "overdue") overdue = true;
+      else if (i.status === "pending" && daysUntil(i.dueDate) <= 7 && daysUntil(i.dueDate) >= 0) soon = true;
+    }
+  }
+  if (overdue) return "overdue";
+  if (soon) return "due_soon";
+  return "normal";
+}
+
+function AppWithBoundary() {
+  return (
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
+  );
+}
+
+class ErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidCatch(error, info) {
+    console.error("App error:", error, info);
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div style={S.appBg}>
+          <style>{CSS}</style>
+          <div style={{ padding: 24 }}>
+            <div style={S.sectionTitle}>เกิดข้อผิดพลาดในแอป</div>
+            <div style={{ fontSize: 13, color: "#9aa0a8", marginTop: 10, lineHeight: 1.6 }}>
+              แอปพบข้อผิดพลาดที่ไม่คาดคิด ลองกดปุ่มด้านล่างเพื่อเริ่มใหม่ ถ้ายังไม่หาย ให้แจ้งข้อความ error นี้กลับไปที่ผู้พัฒนา:
+            </div>
+            <div style={{ marginTop: 12, background: "#1c1e22", border: "1px solid #33373d", padding: 12, fontSize: 11, fontFamily: "'JetBrains Mono',monospace", color: "#e5484d", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+              {String(this.state.error && (this.state.error.stack || this.state.error.message || this.state.error))}
+            </div>
+            <button className="btn-primary" style={{ marginTop: 16 }} onClick={() => this.setState({ error: null })}>ลองใหม่</button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function App() {
+  const [loading, setLoading] = useState(true);
+  const [saveError, setSaveError] = useState("");
+  const [profile, setProfile] = useState(null);
+  const [data, setData] = useState(EMPTY_DATA);
+  const [view, setView] = useState("dashboard");
+  const [selectedDebtorId, setSelectedDebtorId] = useState(null);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+
+  const [synced, setSynced] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      const isSynced = await storage.initStorage();
+      setSynced(isSynced);
+      try {
+        const p = await storage.get(PROFILE_KEY, false);
+        if (p && p.value) setProfile(JSON.parse(p.value));
+      } catch (e) {}
+      try {
+        const d = await storage.get(DATA_KEY, true);
+        if (d && d.value) setData({ ...EMPTY_DATA, ...JSON.parse(d.value) });
+      } catch (e) {}
+      setLoading(false);
+    })();
+  }, []);
+
+  // Real-time sync across devices when Firebase is configured (see src/firebaseConfig.js)
+  useEffect(() => {
+    let unsub = null;
+    storage.subscribe(DATA_KEY, true, (rawValue) => {
+      try { setData({ ...EMPTY_DATA, ...JSON.parse(rawValue) }); } catch (e) {}
+    }).then(u => { unsub = u; });
+    return () => { if (unsub) unsub(); };
+  }, []);
+
+  async function persist(next) {
+    setData(next);
+    try {
+      const r = await storage.set(DATA_KEY, JSON.stringify(next), true);
+      setSaveError(r ? "" : "บันทึกข้อมูลไม่สำเร็จ กรุณาลองใหม่");
+    } catch (e) {
+      setSaveError("บันทึกข้อมูลไม่สำเร็จ: " + (e.message || "unknown error"));
+    }
+  }
+  async function saveProfile(p) {
+    setProfile(p);
+    try { await storage.set(PROFILE_KEY, JSON.stringify(p), false); } catch (e) {}
+  }
+  function log(next, action, entityType, entityId, detail) {
+    next.auditLogs = [
+      { id: uid("LOG"), ts: new Date().toISOString(), actor: profile?.name || "ไม่ระบุ", role: profile?.role, action, entityType, entityId, detail },
+      ...next.auditLogs,
+    ].slice(0, 500);
+    return next;
+  }
+
+  // ---- mutations ----
+  function addDebtor(form) {
+    const next = structuredClone(data);
+    const debtor = {
+      id: uid("D"), code: "DBT-" + String(next.debtors.length + 1).padStart(4, "0"),
+      name: form.name, phone: form.phone, address: form.address,
+      lat: form.lat || null, lng: form.lng || null, note: form.note,
+      assignedCollector: form.assignedCollector || "",
+      createdAt: new Date().toISOString(), deletedAt: null,
+    };
+    next.debtors.unshift(debtor);
+    log(next, "create", "debtor", debtor.id, `เพิ่มลูกหนี้ ${debtor.name}`);
+    persist(next);
+    return debtor.id;
+  }
+  function updateDebtor(id, form) {
+    const next = structuredClone(data);
+    const idx = next.debtors.findIndex(d => d.id === id);
+    if (idx === -1) return;
+    const before = next.debtors[idx];
+    const reassigned = before.assignedCollector !== form.assignedCollector;
+    next.debtors[idx] = { ...before, ...form };
+    log(next, "update", "debtor", id, reassigned ? `เปลี่ยนผู้รับผิดชอบเป็น ${form.assignedCollector || "-"}` : `แก้ไขข้อมูลลูกหนี้ ${form.name}`);
+    persist(next);
+  }
+  function addAccount(debtorId, form) {
+    const next = structuredClone(data);
+    const account = {
+      id: uid("ACC"), code: "ACC-" + String(next.accounts.length + 1).padStart(4, "0"), debtorId,
+      installmentCount: Number(form.installmentCount), installmentAmount: Number(form.installmentAmount),
+      startDate: form.startDate, interval: form.interval, note: form.note || "",
+      createdAt: new Date().toISOString(), closedAt: null,
+    };
+    next.accounts.unshift(account);
+    log(next, "create", "debt_account", account.id, `เปิดบัญชีหนี้ใหม่ ${account.code} ยอดรวม ${fmtMoney(account.installmentCount * account.installmentAmount)}`);
+    persist(next);
+  }
+  function recordPayment(accountId, form) {
+    const next = structuredClone(data);
+    const payment = {
+      id: uid("PMT"), accountId, amount: Number(form.amount), date: form.date,
+      method: form.method, note: form.note || "", recordedBy: profile?.name || "ไม่ระบุ",
+      recordedAt: new Date().toISOString(),
+    };
+    next.payments.unshift(payment);
+    const acc = next.accounts.find(a => a.id === accountId);
+    const { balance } = accountTotals(acc, next.payments);
+    if (balance <= 0) acc.closedAt = new Date().toISOString();
+    log(next, "payment", "debt_account", accountId, `รับชำระ ${fmtMoney(payment.amount)} (${form.method})`);
+    persist(next);
+  }
+  function addFollowUp(debtorId, form) {
+    const next = structuredClone(data);
+    const item = {
+      id: uid("FU"), debtorId, activityType: form.activityType, result: form.result,
+      detail: form.detail || "", lat: form.lat || null, lng: form.lng || null,
+      performedBy: profile?.name || "ไม่ระบุ", activityDatetime: form.activityDatetime, createdAt: new Date().toISOString(),
+    };
+    next.followUps.unshift(item);
+    log(next, "create", "follow_up", item.id, `บันทึกการติดตาม (${ACTIVITY_META[form.activityType].label}) ผล: ${RESULT_META[form.result]}`);
+    persist(next);
+  }
+  function addUser(form) {
+    const next = structuredClone(data);
+    const user = { id: uid("U"), name: form.name.trim(), role: form.role, pin: form.pin, createdAt: new Date().toISOString(), active: true };
+    next.users.push(user);
+    log(next, "create", "user", user.id, `เพิ่มผู้ใช้งาน ${user.name} (${user.role})`);
+    persist(next);
+    return user;
+  }
+  function deactivateUser(id) {
+    const next = structuredClone(data);
+    const u = next.users.find(u => u.id === id);
+    if (!u) return;
+    u.active = false;
+    log(next, "update", "user", id, `ปิดใช้งานผู้ใช้ ${u.name}`);
+    persist(next);
+  }
+  function anonymizeDebtor(id) {
+    const next = structuredClone(data);
+    const idx = next.debtors.findIndex(d => d.id === id);
+    if (idx === -1) return;
+    const d = next.debtors[idx];
+    next.debtors[idx] = { ...d, name: "ข้อมูลถูกลบตาม PDPA", phone: "", address: "", lat: null, lng: null, note: "", anonymizedAt: new Date().toISOString() };
+    log(next, "update", "debtor", id, `ล้างข้อมูลส่วนบุคคลตามนโยบาย PDPA (เกิน 6 เดือนหลังปิดบัญชี): ${d.code}`);
+    persist(next);
+  }
+  function updateSettings(settings) {
+    const next = structuredClone(data);
+    next.settings = settings;
+    log(next, "update", "settings", "global", `อัปเดตการตั้งค่าระบบ (Google Maps API key)`);
+    persist(next);
+  }
+  function updateNotificationSettings(settings) {
+    const next = structuredClone(data);
+    next.notificationSettings = settings;
+    log(next, "update", "notification_settings", "global", `ปรับวันแจ้งเตือนล่วงหน้าเป็น ${settings.daysBefore} วัน`);
+    persist(next);
+  }
+  function addAgreement(debtorId, form) {
+    const next = structuredClone(data);
+    const item = {
+      id: uid("AGR"), debtorId, agreementDetail: form.agreementDetail, agreementDate: form.agreementDate,
+      agreedAmount: Number(form.agreedAmount) || 0, promisedPaymentDate: form.promisedPaymentDate,
+      additionalCondition: form.additionalCondition || "", attachmentDataUrl: form.attachmentDataUrl || null,
+      attachmentName: form.attachmentName || null, status: "active",
+      createdBy: profile?.name || "ไม่ระบุ", createdAt: new Date().toISOString(),
+    };
+    next.agreements.unshift(item);
+    log(next, "create", "agreement", item.id, `สร้างข้อตกลงใหม่ ยอดตกลง ${fmtMoney(item.agreedAmount)} นัดชำระ ${fmtDate(item.promisedPaymentDate)}`);
+    persist(next);
+  }
+
+  // ---- derived ----
+  const activeDebtors = data.debtors.filter(d => !d.deletedAt);
+  const inScope = (d) => profile?.role !== "collector" || (d.assignedCollector || "").trim().toLowerCase() === (profile.name || "").trim().toLowerCase();
+  const filteredDebtors = useMemo(() => {
+    return activeDebtors.filter(d => {
+      if (!inScope(d)) return false;
+      const st = debtorStatus(d, data.accounts, data.payments);
+      if (statusFilter !== "all" && st !== statusFilter) return false;
+      if (search && !(d.name.includes(search) || d.code.includes(search) || d.phone.includes(search))) return false;
+      return true;
+    });
+  }, [data, search, statusFilter, profile]);
+
+  const dashboard = useMemo(() => {
+    let totalDebt = 0, outstanding = 0, dueToday = 0, dueSoon = 0, overdue = 0;
+    const scoped = activeDebtors.filter(inScope);
+    const scopedIds = new Set(scoped.map(d => d.id));
+    data.accounts.filter(a => scopedIds.has(a.debtorId) && !a.closedAt).forEach(acc => {
+      const t = accountTotals(acc, data.payments);
+      totalDebt += t.scheduled; outstanding += t.balance;
+      allocate(acc, data.payments).forEach(inst => {
+        const du = daysUntil(inst.dueDate);
+        if (inst.status === "overdue") overdue++;
+        else if ((inst.status === "pending" || inst.status === "partial") && du === 0) dueToday++;
+        else if ((inst.status === "pending" || inst.status === "partial") && du > 0 && du <= 7) dueSoon++;
+      });
+    });
+    return { count: scoped.length, totalDebt, outstanding, dueToday, dueSoon, overdue };
+  }, [data, profile]);
+
+  const notifications = useMemo(() => {
+    const scoped = activeDebtors.filter(inScope);
+    return computeNotifications(scoped, data.accounts, data.payments, data.notificationSettings);
+  }, [data, profile]);
+
+  useEffect(() => {
+    if (!profile || notifications.length === 0) return;
+    try {
+      if (typeof window === "undefined" || !("Notification" in window)) return;
+      const urgent = notifications.filter(n => n.type === "overdue" || n.type === "on_due");
+      if (urgent.length === 0) return;
+      const flagKey = "debtsys-notified-" + todayISO();
+      if (window[flagKey]) return;
+      window[flagKey] = true;
+      const show = () => {
+        try {
+          new Notification("ระบบบัญชีลูกหนี้", {
+            body: `มีรายการที่ต้องติดตาม ${urgent.length} รายการ (เกินกำหนด/ครบกำหนดวันนี้)`,
+          });
+        } catch (e) {}
+      };
+      if (Notification.permission === "granted") show();
+      else if (Notification.permission !== "denied") {
+        Notification.requestPermission().then(p => { if (p === "granted") show(); }).catch(() => {});
+      }
+    } catch (e) {
+      // Notifications may be blocked entirely in this environment (e.g. sandboxed frame) — safe to ignore.
+    }
+  }, [notifications, profile]);
+
+  if (loading) return <div style={S.appBg}><div style={S.loadingText}>กำลังโหลดข้อมูล...</div></div>;
+  if (!profile) {
+    if (data.users.filter(u => u.active).length === 0) {
+      return <FirstSetupScreen onCreate={(form) => { const u = addUser(form); saveProfile({ userId: u.id, name: u.name, role: u.role }); }} />;
+    }
+    return <PinLoginScreen users={data.users.filter(u => u.active)} onLogin={(p) => saveProfile(p)} />;
+  }
+
+  const selectedDebtor = data.debtors.find(d => d.id === selectedDebtorId);
+
+  return (
+    <div style={S.appBg}>
+      <style>{CSS}</style>
+      <TopBar profile={profile} onSwitch={() => setProfile(null)} error={saveError} notiCount={notifications.length}
+        synced={synced}
+        onBell={() => setView("notifications")} onUsers={profile.role === "admin" ? () => setView("users") : null}
+        onSettings={profile.role === "admin" ? () => setView("settings") : null} />
+      <div style={S.content}>
+        {view === "dashboard" && (
+          <Dashboard dashboard={dashboard} profile={profile} debtors={filteredDebtors} accounts={data.accounts} payments={data.payments}
+            onOpen={(id) => { setSelectedDebtorId(id); setView("detail"); }} />
+        )}
+        {view === "notifications" && (
+          <NotificationsScreen notifications={notifications} profile={profile} settings={data.notificationSettings}
+            onSave={updateNotificationSettings} onOpen={(id) => { setSelectedDebtorId(id); setView("detail"); }} />
+        )}
+        {view === "users" && profile.role === "admin" && (
+          <UsersScreen users={data.users} onAdd={addUser} onDeactivate={deactivateUser} />
+        )}
+        {view === "settings" && profile.role === "admin" && (
+          <SettingsScreen settings={data.settings} onSave={updateSettings} />
+        )}
+        {view === "map" && (
+          <MapView debtors={filteredDebtors} accounts={data.accounts} payments={data.payments} apiKey={data.settings?.googleMapsApiKey}
+            onOpen={(id) => { setSelectedDebtorId(id); setView("detail"); }} />
+        )}
+        {view === "debtors" && (
+          <DebtorList debtors={filteredDebtors} accounts={data.accounts} payments={data.payments}
+            search={search} setSearch={setSearch} statusFilter={statusFilter} setStatusFilter={setStatusFilter}
+            onOpen={(id) => { setSelectedDebtorId(id); setView("detail"); }} />
+        )}
+        {view === "add" && (
+          <DebtorForm apiKey={data.settings?.googleMapsApiKey} onCancel={() => setView("debtors")} onSubmit={(form) => { const id = addDebtor(form); setSelectedDebtorId(id); setView("detail"); }} />
+        )}
+        {view === "detail" && selectedDebtor && (
+          <DebtorDetail debtor={selectedDebtor} accounts={data.accounts} payments={data.payments}
+            followUps={data.followUps} agreements={data.agreements} profile={profile} apiKey={data.settings?.googleMapsApiKey}
+            onBack={() => setView("debtors")}
+            onUpdateDebtor={(form) => updateDebtor(selectedDebtor.id, form)}
+            onAddAccount={(form) => addAccount(selectedDebtor.id, form)}
+            onRecordPayment={(accId, form) => recordPayment(accId, form)}
+            onAddFollowUp={(form) => addFollowUp(selectedDebtor.id, form)}
+            onAddAgreement={(form) => addAgreement(selectedDebtor.id, form)}
+            onAnonymize={() => anonymizeDebtor(selectedDebtor.id)}
+          />
+        )}
+        {view === "log" && <AuditLog logs={data.auditLogs} />}
+      </div>
+      <BottomNav view={view} setView={(v) => { setView(v); if (v !== "detail") setSelectedDebtorId(null); }} />
+    </div>
+  );
+}
+
+// ================= Screens =================
+
+function FirstSetupScreen({ onCreate }) {
+  const [name, setName] = useState("");
+  const [pin, setPin] = useState("");
+  return (
+    <div style={S.appBg}>
+      <style>{CSS}</style>
+      <div style={S.loginWrap}>
+        <div className="badge-cut" style={S.loginBadge}>DBT</div>
+        <div style={S.loginTitle}>ตั้งค่าครั้งแรก</div>
+        <div style={S.loginSub}>สร้างบัญชีแอดมินคนแรกของระบบ</div>
+        <div className="card-cut" style={S.loginCard}>
+          <label className="lbl">ชื่อผู้ดูแลระบบ</label>
+          <input className="inp" value={name} onChange={e => setName(e.target.value)} placeholder="เช่น สมชาย" />
+          <label className="lbl" style={{ marginTop: 14 }}>ตั้งรหัส PIN 4 หลัก</label>
+          <input className="inp" type="password" inputMode="numeric" maxLength={4} value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="••••" />
+          <button className="btn-primary" style={{ marginTop: 22, width: "100%" }} disabled={!name.trim() || pin.length !== 4}
+            onClick={() => onCreate({ name, role: "admin", pin })}>
+            สร้างบัญชีแอดมิน
+          </button>
+        </div>
+        <div style={S.loginHint}>บัญชีนี้จะเป็นแอดมินคนแรก ใช้เพิ่มผู้ใช้งานคนอื่น (ผู้จัดการ/พนักงานเก็บหนี้) ได้จากเมนูจัดการผู้ใช้งานหลังเข้าระบบ</div>
+      </div>
+    </div>
+  );
+}
+
+function PinLoginScreen({ users, onLogin }) {
+  const [selectedId, setSelectedId] = useState(users[0]?.id || "");
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const selected = users.find(u => u.id === selectedId);
+  function submit() {
+    if (!selected) return;
+    if (selected.pin !== pin) { setError("รหัส PIN ไม่ถูกต้อง"); return; }
+    onLogin({ userId: selected.id, name: selected.name, role: selected.role });
+  }
+  return (
+    <div style={S.appBg}>
+      <style>{CSS}</style>
+      <div style={S.loginWrap}>
+        <div className="badge-cut" style={S.loginBadge}>DBT</div>
+        <div style={S.loginTitle}>ระบบติดตามบัญชีลูกหนี้</div>
+        <div style={S.loginSub}>เลือกชื่อผู้ใช้งานและกรอกรหัส PIN</div>
+        <div className="card-cut" style={S.loginCard}>
+          <label className="lbl">ผู้ใช้งาน</label>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
+            {users.map(u => (
+              <button key={u.id} className={"chip" + (selectedId === u.id ? " chip-active" : "")} style={{ textAlign: "left" }} onClick={() => { setSelectedId(u.id); setPin(""); setError(""); }}>
+                {u.name} · {u.role === "admin" ? "แอดมิน" : u.role === "manager" ? "ผู้จัดการ" : "พนักงานเก็บหนี้"}
+              </button>
+            ))}
+          </div>
+          <label className="lbl">รหัส PIN</label>
+          <input className="inp" type="password" inputMode="numeric" maxLength={4} value={pin} onChange={e => { setPin(e.target.value.replace(/\D/g, "").slice(0, 4)); setError(""); }} placeholder="••••" />
+          {error && <div style={{ color: "#e5484d", fontSize: 12, marginTop: 6 }}>{error}</div>}
+          <button className="btn-primary" style={{ marginTop: 18, width: "100%" }} disabled={pin.length !== 4} onClick={submit}>เข้าใช้งาน</button>
+        </div>
+        <div style={S.loginHint}>เพิ่มหน้าจอนี้ไปที่โฮมสกรีน: เปิดเมนูเบราว์เซอร์ → "เพิ่มลงหน้าจอโฮม" เพื่อใช้งานเหมือนแอป</div>
+      </div>
+    </div>
+  );
+}
+
+function UsersScreen({ users, onAdd, onDeactivate }) {
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({ name: "", role: "collector", pin: "" });
+  return (
+    <div>
+      <SectionTitle title="จัดการผู้ใช้งาน" sub={`${users.filter(u => u.active).length} คนที่ใช้งานอยู่`} />
+      {!adding && <button className="btn-primary" style={{ width: "100%", marginBottom: 14 }} onClick={() => setAdding(true)}>+ เพิ่มผู้ใช้งานใหม่</button>}
+      {adding && (
+        <div className="card-cut" style={{ ...S.formCard, marginBottom: 14 }}>
+          <Field label="ชื่อ"><input className="inp" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
+          <Field label="บทบาท">
+            <div style={{ display: "flex", gap: 8 }}>
+              {[["admin", "แอดมิน"], ["manager", "ผู้จัดการ"], ["collector", "พนักงานเก็บหนี้"]].map(([k, l]) => (
+                <button key={k} className={"chip" + (form.role === k ? " chip-active" : "")} onClick={() => setForm({ ...form, role: k })}>{l}</button>
+              ))}
+            </div>
+          </Field>
+          <Field label="รหัส PIN 4 หลัก"><input className="inp" type="password" inputMode="numeric" maxLength={4} value={form.pin} onChange={e => setForm({ ...form, pin: e.target.value.replace(/\D/g, "").slice(0, 4) })} /></Field>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn-mini" onClick={() => setAdding(false)}>ยกเลิก</button>
+            <button className="btn-primary" style={{ flex: 1 }} disabled={!form.name.trim() || form.pin.length !== 4}
+              onClick={() => { onAdd(form); setForm({ name: "", role: "collector", pin: "" }); setAdding(false); }}>บันทึกผู้ใช้งาน</button>
+          </div>
+        </div>
+      )}
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {users.map(u => (
+          <div key={u.id} className="card-cut" style={{ ...S.debtorRow, opacity: u.active ? 1 : 0.4 }}>
+            <div>
+              <div style={S.debtorName}>{u.name}</div>
+              <div style={S.debtorMeta}>{u.role === "admin" ? "แอดมิน" : u.role === "manager" ? "ผู้จัดการ" : "พนักงานเก็บหนี้"} {!u.active && "· ปิดใช้งานแล้ว"}</div>
+            </div>
+            {u.active && <button className="btn-mini" onClick={() => onDeactivate(u.id)}>ปิดใช้งาน</button>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function TopBar({ profile, onSwitch, error, notiCount, onBell, onUsers, onSettings, synced }) {
+  return (
+    <div style={S.topbar}>
+      <div style={S.topbarLeft}>
+        <div className="badge-cut" style={S.miniBadge}>DBT</div>
+        <div>
+          <div style={S.topbarTitle}>ระบบบัญชีลูกหนี้</div>
+          <div style={S.topbarSub}>
+            {profile.name} · {profile.role === "admin" ? "แอดมิน" : profile.role === "manager" ? "ผู้จัดการ" : "พนักงานเก็บหนี้"}
+            {" · "}<span style={{ color: synced ? "#3ecf8e" : "#f2c14e" }}>{synced ? "ซิงก์ข้อมูลข้ามอุปกรณ์" : "เก็บข้อมูลในเครื่องนี้เท่านั้น"}</span>
+          </div>
+        </div>
+      </div>
+      <div style={{ display: "flex", gap: 8 }}>
+        {onSettings && <button className="icon-btn" onClick={onSettings} title="ตั้งค่าระบบ"><Settings size={18} /></button>}
+        {onUsers && <button className="icon-btn" onClick={onUsers} title="จัดการผู้ใช้งาน"><UserCog size={18} /></button>}
+        <button className="icon-btn" onClick={onBell} title="การแจ้งเตือน" style={{ position: "relative" }}>
+          <Bell size={18} />
+          {notiCount > 0 && <span style={S.notiBadge}>{notiCount > 99 ? "99+" : notiCount}</span>}
+        </button>
+        <button className="icon-btn" onClick={onSwitch} title="เปลี่ยนผู้ใช้"><LogOut size={18} /></button>
+      </div>
+      {error && <div style={S.errorBar}>{error}</div>}
+    </div>
+  );
+}
+
+function SettingsScreen({ settings, onSave }) {
+  const [key, setKey] = useState(settings?.googleMapsApiKey || "");
+  const [saved, setSaved] = useState(false);
+  return (
+    <div>
+      <SectionTitle title="ตั้งค่าระบบ" sub="Google Maps API Key" />
+      <div className="card-cut" style={S.formCard}>
+        <Field label="Google Maps API Key">
+          <input className="inp" value={key} onChange={e => { setKey(e.target.value); setSaved(false); }} placeholder="วางค่า API Key ที่นี่" />
+        </Field>
+        <div style={{ fontSize: 11, color: "#6b7280", marginBottom: 12, lineHeight: 1.6 }}>
+          ขอ API Key ได้จาก Google Cloud Console → เปิดใช้งาน "Maps JavaScript API" → สร้าง API Key แล้วจำกัดสิทธิ์การใช้งาน (HTTP referrer restriction) เพื่อความปลอดภัย<br />
+          เมื่อบันทึกแล้ว หน้าแผนที่และการปักหมุดจะเปลี่ยนไปใช้ Google Maps ทันที (อาจต้องรีเฟรชหน้าจอหนึ่งครั้งถ้าเพิ่งเปลี่ยนค่า)
+        </div>
+        <button className="btn-primary" style={{ width: "100%" }} onClick={() => { onSave({ googleMapsApiKey: key.trim() }); setSaved(true); }}>บันทึก</button>
+        {saved && <div style={{ color: "#3ecf8e", fontSize: 12, marginTop: 8 }}>บันทึกแล้ว — หากแผนที่ยังไม่เปลี่ยน ให้รีเฟรชหน้าจอ</div>}
+      </div>
+    </div>
+  );
+}
+
+function NotificationsScreen({ notifications, profile, settings, onSave, onOpen }) {
+  const [daysBefore, setDaysBefore] = useState(settings?.daysBefore ?? 3);
+  const canEditSettings = profile.role === "admin" || profile.role === "manager";
+  const grouped = { overdue: [], on_due: [], before_due: [] };
+  notifications.forEach(n => grouped[n.type].push(n));
+  return (
+    <div>
+      <SectionTitle title="การแจ้งเตือน" sub={`${notifications.length} รายการที่ต้องติดตาม`} />
+      {canEditSettings && (
+        <div className="card-cut" style={{ ...S.formCard, marginBottom: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8, fontSize: 13, fontWeight: 600 }}>
+            <Settings size={14} />ตั้งค่าแจ้งเตือนล่วงหน้า
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <input className="inp" type="number" min={1} max={30} style={{ width: 80 }} value={daysBefore} onChange={e => setDaysBefore(Number(e.target.value))} />
+            <span style={{ fontSize: 13, color: "#9aa0a8" }}>วันก่อนครบกำหนด</span>
+            <button className="btn-mini" onClick={() => onSave({ daysBefore })}>บันทึก</button>
+          </div>
+        </div>
+      )}
+      {notifications.length === 0 && <EmptyState text="ไม่มีรายการแจ้งเตือนตอนนี้" />}
+      {["overdue", "on_due", "before_due"].map(type => grouped[type].length > 0 && (
+        <div key={type} style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 8, fontSize: 13, fontWeight: 700, color: NOTI_META[type].color }}>
+            <BellRing size={14} />{NOTI_META[type].label} ({grouped[type].length})
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {grouped[type].map(n => (
+              <div key={n.id} className="card-cut" style={S.formCard} onClick={() => onOpen(n.debtor.id)}>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>{n.debtor.name}</span>
+                  <span style={{ fontSize: 12, fontFamily: "'JetBrains Mono',monospace", color: NOTI_META[type].color }}>{fmtMoney(n.installment.amountDue - n.installment.amountPaid)}</span>
+                </div>
+                <div style={S.debtorMeta}>{n.account.code} · งวด {n.installment.no} · ครบกำหนด {fmtDate(n.installment.dueDate)}{n.debtor.assignedCollector ? ` · ${n.debtor.assignedCollector}` : ""}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Dashboard({ dashboard, profile, debtors, accounts, payments, onOpen }) {
+  const soonList = debtors.map(d => ({ d, st: debtorStatus(d, accounts, payments) }))
+    .filter(x => x.st === "overdue" || x.st === "due_soon").slice(0, 8);
+  return (
+    <div>
+      <SectionTitle title="ภาพรวม" sub={profile.role === "collector" ? "เฉพาะลูกหนี้ที่คุณรับผิดชอบ" : "ทั้งหมดในระบบ"} />
+      <div style={S.cardGrid}>
+        <StatCard icon={<Users size={16} />} label="ลูกหนี้ทั้งหมด" value={dashboard.count} />
+        <StatCard icon={<Wallet size={16} />} label="ยอดหนี้รวม" value={fmtMoney(dashboard.totalDebt)} />
+        <StatCard icon={<CircleDollarSign size={16} />} label="ยอดค้างชำระ" value={fmtMoney(dashboard.outstanding)} accent="#f2c14e" />
+        <StatCard icon={<CalendarClock size={16} />} label="ครบกำหนดวันนี้" value={dashboard.dueToday} accent="#f2c14e" />
+        <StatCard icon={<CalendarClock size={16} />} label="ใกล้ครบกำหนด (7 วัน)" value={dashboard.dueSoon} accent="#f2c14e" />
+        <StatCard icon={<AlertTriangle size={16} />} label="เกินกำหนดชำระ" value={dashboard.overdue} accent="#e5484d" />
+      </div>
+      <SectionTitle title="ต้องติดตามด่วน" sub="เรียงตามความเร่งด่วน" />
+      {soonList.length === 0 && <EmptyState text="ไม่มีลูกหนี้ที่ต้องติดตามด่วนตอนนี้" />}
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {soonList.map(({ d, st }) => <DebtorRow key={d.id} debtor={d} status={st} onClick={() => onOpen(d.id)} />)}
+      </div>
+    </div>
+  );
+}
+
+function MapView({ debtors, accounts, payments, onOpen, apiKey }) {
+  if (apiKey) return <GoogleMapView debtors={debtors} accounts={accounts} payments={payments} onOpen={onOpen} apiKey={apiKey} />;
+  return <LeafletMapView debtors={debtors} accounts={accounts} payments={payments} onOpen={onOpen} />;
+}
+
+function GoogleMapView({ debtors, accounts, payments, onOpen, apiKey }) {
+  const mapRef = useRef(null);
+  const mapInstance = useRef(null);
+  const markersRef = useRef([]);
+  const infoWindowRef = useRef(null);
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState("");
+  const withCoords = debtors.filter(d => d.lat && d.lng);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadGoogleMaps(apiKey).then(() => { if (!cancelled) setReady(true); }).catch(e => { if (!cancelled) setError(e.message); });
+    return () => { cancelled = true; };
+  }, [apiKey]);
+
+  useEffect(() => {
+    if (!ready || !mapRef.current || !window.google) return;
+    try {
+      if (!mapInstance.current) {
+        mapInstance.current = new window.google.maps.Map(mapRef.current, { center: { lat: 15.87, lng: 100.9927 }, zoom: 6, mapId: "DEBT_SYS_MAP" });
+        infoWindowRef.current = new window.google.maps.InfoWindow();
+      }
+      markersRef.current.forEach(m => m.setMap(null));
+      markersRef.current = [];
+      const bounds = new window.google.maps.LatLngBounds();
+      withCoords.forEach(d => {
+        const st = debtorStatus(d, accounts, payments);
+        const color = STATUS_META[st].color;
+        const position = { lat: parseFloat(d.lat), lng: parseFloat(d.lng) };
+        const marker = new window.google.maps.Marker({
+          position, map: mapInstance.current, title: d.name,
+          icon: { path: window.google.maps.SymbolPath.CIRCLE, fillColor: color, fillOpacity: 1, strokeColor: "#16171a", strokeWeight: 2, scale: 9 },
+        });
+        marker.addListener("click", () => {
+          infoWindowRef.current.setContent(
+            `<div style="font-family:Inter,sans-serif;color:#16171a;min-width:140px"><b>${d.name}</b><br/>${STATUS_META[st].label}<br/><button id="openBtn" style="margin-top:6px;background:#f2a33c;border:none;padding:5px 10px;font-weight:600;cursor:pointer">ดูรายละเอียด</button></div>`
+          );
+          infoWindowRef.current.open(mapInstance.current, marker);
+          window.google.maps.event.addListenerOnce(infoWindowRef.current, "domready", () => {
+            const btn = document.getElementById("openBtn");
+            if (btn) btn.onclick = () => onOpen(d.id);
+          });
+        });
+        markersRef.current.push(marker);
+        bounds.extend(position);
+      });
+      if (withCoords.length > 0) mapInstance.current.fitBounds(bounds, 40);
+    } catch (e) {
+      setError(e.message || "เกิดข้อผิดพลาดในการแสดงแผนที่");
+    }
+  }, [ready, debtors, accounts, payments]);
+
+  return (
+    <div>
+      <SectionTitle title="แผนที่ลูกหนี้" sub={`${withCoords.length} จาก ${debtors.length} รายที่มีพิกัด · Google Maps`} />
+      {error && <div style={{ color: "#e5484d", fontSize: 12, marginBottom: 8 }}>{error}</div>}
+      <div ref={mapRef} style={{ width: "100%", height: 380, border: "1px solid #2a2d33", background: "#1c1e22" }} />
+      {!ready && !error && <div style={S.empty}>กำลังโหลด Google Maps...</div>}
+      <div style={{ marginTop: 10, display: "flex", gap: 12, flexWrap: "wrap" }}>
+        {Object.entries(STATUS_META).map(([k, m]) => (
+          <div key={k} style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, color: "#9aa0a8" }}>
+            <span style={{ width: 10, height: 10, borderRadius: "50%", background: m.color, display: "inline-block" }} />{m.label}
+          </div>
+        ))}
+      </div>
+      {debtors.length > withCoords.length && (
+        <div style={{ marginTop: 8, fontSize: 11, color: "#6b7280" }}>หมายเหตุ: {debtors.length - withCoords.length} รายยังไม่มีพิกัด — เพิ่มพิกัดในหน้าแก้ไขข้อมูลลูกหนี้</div>
+      )}
+    </div>
+  );
+}
+
+function LeafletMapView({ debtors, accounts, payments, onOpen }) {
+  const mapRef = useRef(null);
+  const mapInstance = useRef(null);
+  const markersRef = useRef([]);
+  const [leafletReady, setLeafletReady] = useState(!!(typeof window !== "undefined" && window.L));
+  const [leafletError, setLeafletError] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      if (window.L) { setLeafletReady(true); return; }
+      if (!document.getElementById("leaflet-css")) {
+        const link = document.createElement("link");
+        link.id = "leaflet-css";
+        link.rel = "stylesheet";
+        link.href = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css";
+        document.head.appendChild(link);
+      }
+      if (!document.getElementById("leaflet-js")) {
+        const script = document.createElement("script");
+        script.id = "leaflet-js";
+        script.src = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js";
+        script.onload = () => setLeafletReady(true);
+        script.onerror = () => setLeafletError(true);
+        document.head.appendChild(script);
+      } else {
+        const check = setInterval(() => { if (window.L) { setLeafletReady(true); clearInterval(check); } }, 200);
+      }
+    } catch (e) {
+      setLeafletError(true);
+    }
+  }, []);
+
+  const withCoords = debtors.filter(d => d.lat && d.lng);
+
+  useEffect(() => {
+    if (!leafletReady || !mapRef.current || !window.L) return;
+    try {
+      if (!mapInstance.current) {
+        mapInstance.current = window.L.map(mapRef.current).setView([15.87, 100.9927], 6);
+        window.L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "&copy; OpenStreetMap" }).addTo(mapInstance.current);
+      }
+      markersRef.current.forEach(m => mapInstance.current.removeLayer(m));
+      markersRef.current = [];
+      withCoords.forEach(d => {
+        const st = debtorStatus(d, accounts, payments);
+        const color = STATUS_META[st].color;
+        const icon = window.L.divIcon({
+          className: "",
+          html: `<div style="width:16px;height:16px;background:${color};border:2px solid #16171a;border-radius:50% 50% 50% 0;transform:rotate(-45deg)"></div>`,
+          iconSize: [16, 16], iconAnchor: [8, 16],
+        });
+        const marker = window.L.marker([parseFloat(d.lat), parseFloat(d.lng)], { icon }).addTo(mapInstance.current);
+        const popupId = "popup-" + d.id;
+        marker.bindPopup(`<div style="font-family:Inter,sans-serif;color:#16171a"><b>${d.name}</b><br/>${STATUS_META[st].label}<br/><a href="#" id="${popupId}" style="color:#f2a33c;font-weight:600">ดูรายละเอียด →</a></div>`);
+        marker.on("popupopen", () => {
+          const el = document.getElementById(popupId);
+          if (el) el.onclick = (e) => { e.preventDefault(); onOpen(d.id); };
+        });
+        markersRef.current.push(marker);
+      });
+      if (withCoords.length > 0) {
+        const bounds = window.L.latLngBounds(withCoords.map(d => [parseFloat(d.lat), parseFloat(d.lng)]));
+        mapInstance.current.fitBounds(bounds, { padding: [30, 30], maxZoom: 14 });
+      }
+    } catch (e) {
+      setLeafletError(true);
+    }
+  }, [leafletReady, debtors, accounts, payments]);
+
+  return (
+    <div>
+      <SectionTitle title="แผนที่ลูกหนี้" sub={`${withCoords.length} จาก ${debtors.length} รายที่มีพิกัด · OpenStreetMap`} />
+      {leafletError ? (
+        <div style={{ ...S.empty, border: "1px solid #2a2d33", padding: 20 }}>
+          โหลดแผนที่ไม่สำเร็จ (อาจเป็นเพราะการเชื่อมต่ออินเทอร์เน็ตหรือข้อจำกัดของเบราว์เซอร์) — ลองรีเฟรชหน้าจอ หรือดูรายชื่อลูกหนี้แทนที่แท็บ "ลูกหนี้"
+        </div>
+      ) : (
+        <>
+          <div ref={mapRef} style={{ width: "100%", height: 380, border: "1px solid #2a2d33", background: "#1c1e22" }} />
+          {!leafletReady && <div style={S.empty}>กำลังโหลดแผนที่...</div>}
+        </>
+      )}
+      <div style={{ marginTop: 10, fontSize: 11, color: "#6b7280" }}>
+        กำลังใช้แผนที่ฟรี (OpenStreetMap) — ใส่ Google Maps API Key ที่ไอคอนตั้งค่า (ผู้ดูแลระบบ) เพื่อสลับไปใช้ Google Maps
+      </div>
+      <div style={{ marginTop: 10, display: "flex", gap: 12, flexWrap: "wrap" }}>
+        {Object.entries(STATUS_META).map(([k, m]) => (
+          <div key={k} style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11, color: "#9aa0a8" }}>
+            <span style={{ width: 10, height: 10, borderRadius: "50%", background: m.color, display: "inline-block" }} />{m.label}
+          </div>
+        ))}
+      </div>
+      {debtors.length > withCoords.length && (
+        <div style={{ marginTop: 8, fontSize: 11, color: "#6b7280" }}>
+          หมายเหตุ: {debtors.length - withCoords.length} รายยังไม่มีพิกัด — เพิ่มพิกัดในหน้าแก้ไขข้อมูลลูกหนี้เพื่อให้แสดงบนแผนที่
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DebtorList({ debtors, accounts, payments, search, setSearch, statusFilter, setStatusFilter, onOpen }) {
+  return (
+    <div>
+      <SectionTitle title="ลูกหนี้ทั้งหมด" sub={`${debtors.length} รายการ`} />
+      <div style={S.searchRow}>
+        <Search size={16} color="#9aa0a8" />
+        <input className="inp" style={{ border: "none", background: "transparent", flex: 1 }} placeholder="ค้นหาชื่อ / รหัส / เบอร์โทร" value={search} onChange={e => setSearch(e.target.value)} />
+      </div>
+      <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 4, marginBottom: 12 }}>
+        <button className={"chip" + (statusFilter === "all" ? " chip-active" : "")} onClick={() => setStatusFilter("all")}>ทั้งหมด</button>
+        {Object.entries(STATUS_META).map(([k, m]) => (
+          <button key={k} className={"chip" + (statusFilter === k ? " chip-active" : "")} onClick={() => setStatusFilter(k)}>{m.label}</button>
+        ))}
+      </div>
+      {debtors.length === 0 && <EmptyState text="ไม่พบลูกหนี้ที่ตรงเงื่อนไข" />}
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {debtors.map(d => <DebtorRow key={d.id} debtor={d} status={debtorStatus(d, accounts, payments)} onClick={() => onOpen(d.id)} />)}
+      </div>
+    </div>
+  );
+}
+
+function DebtorRow({ debtor, status, onClick }) {
+  const meta = STATUS_META[status];
+  return (
+    <div className="card-cut" style={S.debtorRow} onClick={onClick}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={S.debtorName}>{debtor.name}</div>
+        <div style={S.debtorMeta}>{debtor.code} · {debtor.phone || "ไม่มีเบอร์"}</div>
+        {debtor.assignedCollector && <div style={S.debtorMeta}>ผู้รับผิดชอบ: {debtor.assignedCollector}</div>}
+      </div>
+      <div className="badge-cut" style={{ ...S.statusPill, background: meta.color + "22", color: meta.color, borderColor: meta.color }}>{meta.label}</div>
+    </div>
+  );
+}
+
+function GoogleMapPicker({ apiKey, lat, lng, onPick }) {
+  const mapRef = useRef(null);
+  const mapInstance = useRef(null);
+  const markerRef = useRef(null);
+  const [ready, setReady] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    loadGoogleMaps(apiKey).then(() => { if (!cancelled) setReady(true); }).catch(e => { if (!cancelled) setError(e.message); });
+    return () => { cancelled = true; };
+  }, [apiKey]);
+
+  useEffect(() => {
+    if (!ready || !mapRef.current || !window.google) return;
+    const start = { lat: lat ? parseFloat(lat) : 15.87, lng: lng ? parseFloat(lng) : 100.9927 };
+    if (!mapInstance.current) {
+      mapInstance.current = new window.google.maps.Map(mapRef.current, { center: start, zoom: lat ? 15 : 6 });
+      mapInstance.current.addListener("click", (e) => {
+        const p = { lat: e.latLng.lat(), lng: e.latLng.lng() };
+        placeMarker(p);
+        onPick(p.lat.toFixed(6), p.lng.toFixed(6));
+      });
+    }
+    if (lat && lng && !markerRef.current) placeMarker(start);
+  }, [ready]);
+
+  function placeMarker(pos) {
+    if (markerRef.current) markerRef.current.setPosition(pos);
+    else markerRef.current = new window.google.maps.Marker({ position: pos, map: mapInstance.current, draggable: true });
+    markerRef.current.addListener("dragend", (e) => onPick(e.latLng.lat().toFixed(6), e.latLng.lng().toFixed(6)));
+    mapInstance.current.panTo(pos);
+  }
+
+  if (error) return <div style={{ color: "#e5484d", fontSize: 12, marginBottom: 10 }}>{error}</div>;
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div ref={mapRef} style={{ width: "100%", height: 220, border: "1px solid #2a2d33", background: "#1c1e22" }} />
+      {!ready && <div style={{ fontSize: 11, color: "#6b7280", marginTop: 4 }}>กำลังโหลดแผนที่...</div>}
+      {ready && <div style={{ fontSize: 11, color: "#6b7280", marginTop: 4 }}>แตะบนแผนที่เพื่อปักหมุด หรือลากหมุดเพื่อปรับตำแหน่ง</div>}
+    </div>
+  );
+}
+
+function DebtorForm({ onCancel, onSubmit, initial, apiKey }) {
+  const [form, setForm] = useState(initial || { name: "", phone: "", address: "", lat: "", lng: "", note: "", assignedCollector: "" });
+  function useMyLocation() {
+    try {
+      if (!navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition(
+        (pos) => setForm(f => ({ ...f, lat: pos.coords.latitude.toFixed(6), lng: pos.coords.longitude.toFixed(6) })),
+        () => {}
+      );
+    } catch (e) {}
+  }
+  return (
+    <div>
+      <BackHeader title={initial ? "แก้ไขข้อมูลลูกหนี้" : "เพิ่มลูกหนี้ใหม่"} onBack={onCancel} />
+      <div className="card-cut" style={S.formCard}>
+        <Field label="ชื่อ-นามสกุล *"><input className="inp" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
+        <Field label="เบอร์โทรศัพท์"><input className="inp" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} /></Field>
+        <Field label="ที่อยู่"><textarea className="inp" rows={2} value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} /></Field>
+        <Field label="ตำแหน่งบนแผนที่">
+          {apiKey ? (
+            <GoogleMapPicker apiKey={apiKey} lat={form.lat} lng={form.lng} onPick={(lt, lg) => setForm(f => ({ ...f, lat: lt, lng: lg }))} />
+          ) : (
+            <div style={{ fontSize: 11, color: "#6b7280", marginBottom: 10 }}>ยังไม่ได้ตั้งค่า Google Maps API Key — กรอกพิกัดด้วยตนเอง หรือใช้ตำแหน่งปัจจุบัน (ผู้ดูแลระบบตั้งค่า API Key ได้ที่ไอคอนตั้งค่า)</div>
+          )}
+        </Field>
+        <div style={{ display: "flex", gap: 10 }}>
+          <Field label="ละติจูด" style={{ flex: 1 }}><input className="inp" value={form.lat} onChange={e => setForm({ ...form, lat: e.target.value })} placeholder="15.xxxx" /></Field>
+          <Field label="ลองจิจูด" style={{ flex: 1 }}><input className="inp" value={form.lng} onChange={e => setForm({ ...form, lng: e.target.value })} placeholder="104.xxxx" /></Field>
+        </div>
+        <button className="btn-mini" style={{ marginBottom: 12, alignSelf: "flex-start" }} onClick={useMyLocation}>ใช้ตำแหน่งปัจจุบันของฉัน</button>
+        <Field label="ผู้รับผิดชอบ (Collector)"><input className="inp" value={form.assignedCollector} onChange={e => setForm({ ...form, assignedCollector: e.target.value })} placeholder="ชื่อพนักงานเก็บหนี้" /></Field>
+        <Field label="หมายเหตุ"><textarea className="inp" rows={2} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} /></Field>
+        <button className="btn-primary" style={{ width: "100%", marginTop: 8 }} disabled={!form.name.trim()} onClick={() => onSubmit(form)}>บันทึกข้อมูล</button>
+      </div>
+    </div>
+  );
+}
+
+function DebtorDetail({ debtor, accounts, payments, followUps, agreements, profile, apiKey, onBack, onUpdateDebtor, onAddAccount, onRecordPayment, onAddFollowUp, onAddAgreement, onAnonymize }) {
+  const [tab, setTab] = useState("info");
+  const [editing, setEditing] = useState(false);
+  const [addingAccount, setAddingAccount] = useState(false);
+  const [payingAccountId, setPayingAccountId] = useState(null);
+  const [addingFollowUp, setAddingFollowUp] = useState(false);
+  const [addingAgreement, setAddingAgreement] = useState(false);
+
+  const myAccounts = accounts.filter(a => a.debtorId === debtor.id);
+  const myFollowUps = followUps.filter(f => f.debtorId === debtor.id).sort((a, b) => new Date(b.activityDatetime) - new Date(a.activityDatetime));
+  const myAgreements = agreements.filter(a => a.debtorId === debtor.id).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  const status = debtorStatus(debtor, accounts, payments);
+  const meta = STATUS_META[status];
+
+  if (editing) return <DebtorForm initial={{ ...debtor }} apiKey={apiKey} onCancel={() => setEditing(false)} onSubmit={(f) => { onUpdateDebtor(f); setEditing(false); }} />;
+  if (addingAccount) return <AccountForm onCancel={() => setAddingAccount(false)} onSubmit={(f) => { onAddAccount(f); setAddingAccount(false); }} />;
+  if (payingAccountId) return <PaymentForm onCancel={() => setPayingAccountId(null)} onSubmit={(f) => { onRecordPayment(payingAccountId, f); setPayingAccountId(null); }} />;
+  if (addingFollowUp) return <FollowUpForm onCancel={() => setAddingFollowUp(false)} onSubmit={(f) => { onAddFollowUp(f); setAddingFollowUp(false); }} />;
+  if (addingAgreement) return <AgreementForm onCancel={() => setAddingAgreement(false)} onSubmit={(f) => { onAddAgreement(f); setAddingAgreement(false); }} />;
+
+  return (
+    <div>
+      <BackHeader title={debtor.name} onBack={onBack} />
+      <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+        <div className="badge-cut" style={{ ...S.statusPill, background: meta.color + "22", color: meta.color, borderColor: meta.color }}>{meta.label}</div>
+        <button className="icon-btn" onClick={() => setEditing(true)}><Edit3 size={16} /></button>
+        {debtor.lat && debtor.lng && (
+          <a className="icon-btn" href={`https://www.google.com/maps/dir/?api=1&destination=${debtor.lat},${debtor.lng}`} target="_blank" rel="noreferrer"><Navigation size={16} /></a>
+        )}
+      </div>
+      <div style={{ display: "flex", gap: 8, marginBottom: 14, overflowX: "auto" }}>
+        <button className={"chip" + (tab === "info" ? " chip-active" : "")} onClick={() => setTab("info")}>ข้อมูลทั่วไป</button>
+        <button className={"chip" + (tab === "accounts" ? " chip-active" : "")} onClick={() => setTab("accounts")}>บัญชีหนี้ ({myAccounts.length})</button>
+        <button className={"chip" + (tab === "timeline" ? " chip-active" : "")} onClick={() => setTab("timeline")}>ติดตาม ({myFollowUps.length})</button>
+        <button className={"chip" + (tab === "agreements" ? " chip-active" : "")} onClick={() => setTab("agreements")}>ข้อตกลง ({myAgreements.length})</button>
+      </div>
+
+      {tab === "info" && (
+        <div className="card-cut" style={S.formCard}>
+          <InfoRow icon={<ClipboardList size={14} />} label="รหัสลูกหนี้" value={debtor.code} />
+          <InfoRow icon={<Phone size={14} />} label="เบอร์โทร" value={debtor.phone || "-"} />
+          <InfoRow icon={<MapPin size={14} />} label="ที่อยู่" value={debtor.address || "-"} />
+          <InfoRow icon={<UserCog size={14} />} label="ผู้รับผิดชอบ" value={debtor.assignedCollector || "ยังไม่มอบหมาย"} />
+          <InfoRow label="หมายเหตุ" value={debtor.note || "-"} />
+          {debtor.anonymizedAt && (
+            <div style={{ marginTop: 10, fontSize: 11, color: "#6b7280" }}>ข้อมูลส่วนบุคคลถูกล้างตามนโยบาย PDPA เมื่อ {fmtDate(debtor.anonymizedAt)}</div>
+          )}
+          {!debtor.anonymizedAt && profile.role === "admin" && isEligibleForAnonymize(debtor, accounts) && (
+            <button className="btn-mini" style={{ marginTop: 12, alignSelf: "flex-start", borderColor: "#e5484d", color: "#e5484d" }}
+              onClick={() => {
+                let ok = true;
+                try { ok = window.confirm("ยืนยันล้างข้อมูลส่วนบุคคลของลูกหนี้รายนี้ตามนโยบาย PDPA (เกิน 6 เดือนหลังปิดบัญชี)? การกระทำนี้ย้อนกลับไม่ได้"); } catch (e) {}
+                if (ok) onAnonymize();
+              }}>
+              ล้างข้อมูลส่วนบุคคลตาม PDPA (เกิน 6 เดือน)
+            </button>
+          )}
+        </div>
+      )}
+
+      {tab === "accounts" && (
+        <div>
+          <button className="btn-primary" style={{ width: "100%", marginBottom: 12 }} onClick={() => setAddingAccount(true)}>+ เปิดบัญชีหนี้ใหม่</button>
+          {myAccounts.length === 0 && <EmptyState text="ยังไม่มีบัญชีหนี้" />}
+          {myAccounts.map(acc => {
+            const t = accountTotals(acc, payments);
+            const insts = allocate(acc, payments);
+            const accPayments = payments.filter(p => p.accountId === acc.id);
+            return (
+              <div key={acc.id} className="card-cut" style={{ ...S.formCard, marginBottom: 14 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <div style={S.debtorName}>{acc.code}</div>
+                  {acc.closedAt
+                    ? <span className="badge-cut" style={{ ...S.statusPill, background: "#6b728022", color: "#9aa0a8", borderColor: "#6b7280" }}>ปิดบัญชีแล้ว</span>
+                    : <button className="btn-mini" onClick={() => setPayingAccountId(acc.id)}>บันทึกรับชำระ</button>}
+                </div>
+                <div style={S.debtorMeta}>ยอดหนี้รวม {fmtMoney(t.scheduled)} · ชำระแล้ว {fmtMoney(t.paid)} · คงเหลือ {fmtMoney(t.balance)}</div>
+                <div style={{ marginTop: 10, ...S.tableWrap }}>
+                  {insts.map(i => (
+                    <div key={i.no} style={S.instRow}>
+                      <span style={S.instNo}>งวด {i.no}</span>
+                      <span style={S.instDate}>{fmtDate(i.dueDate)}</span>
+                      <span style={S.instAmt}>{fmtMoney(i.amountDue)}</span>
+                      <span style={{ color: i.status === "overdue" ? "#e5484d" : i.status === "partial" ? "#f2c14e" : i.status === "paid" ? "#3ecf8e" : "#9aa0a8", fontSize: 11 }}>
+                        {i.status === "paid" ? "ชำระแล้ว" : i.status === "partial" ? "ชำระบางส่วน" : i.status === "overdue" ? "เกินกำหนด" : "รอชำระ"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {accPayments.length > 0 && (
+                  <div style={{ marginTop: 10 }}>
+                    <div style={S.subHeading}>ประวัติการชำระ</div>
+                    {accPayments.map(p => (
+                      <div key={p.id} style={S.paymentRow}><span>{fmtDate(p.date)}</span><span>{fmtMoney(p.amount)}</span><span style={{ color: "#9aa0a8" }}>{p.method} · {p.recordedBy}</span></div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {tab === "timeline" && (
+        <div>
+          <button className="btn-primary" style={{ width: "100%", marginBottom: 12 }} onClick={() => setAddingFollowUp(true)}>+ บันทึกการติดตาม</button>
+          {myFollowUps.length === 0 && <EmptyState text="ยังไม่มีประวัติการติดตาม" />}
+          <div style={S.timelineWrap}>
+            {myFollowUps.map(f => {
+              const Icon = ACTIVITY_META[f.activityType].icon;
+              return (
+                <div key={f.id} style={S.timelineItem}>
+                  <div style={S.timelineDot}><Icon size={13} /></div>
+                  <div className="card-cut" style={{ ...S.formCard, flex: 1, padding: 12 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                      <span style={{ fontWeight: 600, fontSize: 13 }}>{ACTIVITY_META[f.activityType].label}</span>
+                      <span style={{ fontSize: 11, color: "#9aa0a8" }}>{fmtDateTime(f.activityDatetime)}</span>
+                    </div>
+                    <div style={{ fontSize: 12, color: "#f2a33c", marginTop: 2 }}>{RESULT_META[f.result]}</div>
+                    {f.detail && <div style={{ fontSize: 12, marginTop: 4, color: "#eef0f2" }}>{f.detail}</div>}
+                    <div style={{ fontSize: 11, color: "#6b7280", marginTop: 6 }}>
+                      โดย {f.performedBy}{f.lat && f.lng ? " · บันทึกพิกัด ณ ตอนติดตามแล้ว" : ""}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {tab === "agreements" && (
+        <div>
+          <button className="btn-primary" style={{ width: "100%", marginBottom: 12 }} onClick={() => setAddingAgreement(true)}>+ สร้างข้อตกลงใหม่</button>
+          {myAgreements.length === 0 && <EmptyState text="ยังไม่มีข้อตกลง" />}
+          {myAgreements.map(a => (
+            <div key={a.id} className="card-cut" style={{ ...S.formCard, marginBottom: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <span style={{ fontWeight: 600, fontSize: 13, display: "flex", alignItems: "center", gap: 6 }}><FileSignature size={14} />ข้อตกลงลงวันที่ {fmtDate(a.agreementDate)}</span>
+                <span style={{ fontSize: 11, color: "#9aa0a8" }}>{a.createdBy}</span>
+              </div>
+              <div style={{ fontSize: 13, marginTop: 6 }}>{a.agreementDetail}</div>
+              <div style={S.debtorMeta}>ยอดตกลงชำระ {fmtMoney(a.agreedAmount)} · นัดชำระ {fmtDate(a.promisedPaymentDate)}</div>
+              {a.additionalCondition && <div style={{ fontSize: 12, color: "#9aa0a8", marginTop: 4 }}>เงื่อนไขเพิ่มเติม: {a.additionalCondition}</div>}
+              {a.attachmentDataUrl && (
+                <div style={{ marginTop: 8 }}>
+                  <div style={{ fontSize: 11, color: "#9aa0a8", display: "flex", alignItems: "center", gap: 4, marginBottom: 4 }}><Paperclip size={12} />{a.attachmentName}</div>
+                  <img src={a.attachmentDataUrl} alt={a.attachmentName} style={{ maxWidth: "100%", border: "1px solid #2a2d33" }} />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AccountForm({ onCancel, onSubmit }) {
+  const [form, setForm] = useState({ installmentCount: 6, installmentAmount: 1000, startDate: todayISO(), interval: "monthly", note: "" });
+  const total = (Number(form.installmentCount) || 0) * (Number(form.installmentAmount) || 0);
+  return (
+    <div>
+      <BackHeader title="เปิดบัญชีหนี้ใหม่" onBack={onCancel} />
+      <div className="card-cut" style={S.formCard}>
+        <Field label="จำนวนงวด"><input className="inp" type="number" value={form.installmentCount} onChange={e => setForm({ ...form, installmentCount: e.target.value })} /></Field>
+        <Field label="จำนวนเงินต่องวด (บาท)"><input className="inp" type="number" value={form.installmentAmount} onChange={e => setForm({ ...form, installmentAmount: e.target.value })} /></Field>
+        <Field label="วันที่เริ่มนับงวด"><input className="inp" type="date" value={form.startDate} onChange={e => setForm({ ...form, startDate: e.target.value })} /></Field>
+        <Field label="ความถี่การชำระ">
+          <div style={{ display: "flex", gap: 8 }}>
+            {[["weekly", "รายสัปดาห์"], ["biweekly", "ราย 2 สัปดาห์"], ["monthly", "รายเดือน"]].map(([k, l]) => (
+              <button key={k} className={"chip" + (form.interval === k ? " chip-active" : "")} onClick={() => setForm({ ...form, interval: k })}>{l}</button>
+            ))}
+          </div>
+        </Field>
+        <Field label="หมายเหตุ"><textarea className="inp" rows={2} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} /></Field>
+        <div style={S.totalBox}>ยอดหนี้รวมทั้งบัญชี: <b>{fmtMoney(total)}</b></div>
+        <button className="btn-primary" style={{ width: "100%", marginTop: 8 }} onClick={() => onSubmit(form)}>เปิดบัญชีหนี้</button>
+      </div>
+    </div>
+  );
+}
+
+function PaymentForm({ onCancel, onSubmit }) {
+  const [form, setForm] = useState({ amount: "", date: todayISO(), method: "cash", note: "" });
+  return (
+    <div>
+      <BackHeader title="บันทึกรับชำระเงิน" onBack={onCancel} />
+      <div className="card-cut" style={S.formCard}>
+        <Field label="จำนวนเงิน (บาท) *"><input className="inp" type="number" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} /></Field>
+        <Field label="วันที่ชำระ"><input className="inp" type="date" value={form.date} onChange={e => setForm({ ...form, date: e.target.value })} /></Field>
+        <Field label="วิธีชำระ">
+          <div style={{ display: "flex", gap: 8 }}>
+            {[["cash", "เงินสด"], ["transfer", "โอนเงิน"], ["other", "อื่นๆ"]].map(([k, l]) => (
+              <button key={k} className={"chip" + (form.method === k ? " chip-active" : "")} onClick={() => setForm({ ...form, method: k })}>{l}</button>
+            ))}
+          </div>
+        </Field>
+        <Field label="หมายเหตุ"><input className="inp" value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} /></Field>
+        <button className="btn-primary" style={{ width: "100%", marginTop: 8 }} disabled={!form.amount} onClick={() => onSubmit(form)}>บันทึกการชำระ</button>
+      </div>
+    </div>
+  );
+}
+
+function FollowUpForm({ onCancel, onSubmit }) {
+  const [form, setForm] = useState({ activityType: "field_visit", result: "contacted", detail: "", activityDatetime: nowLocalInput(), lat: null, lng: null });
+  const [capturing, setCapturing] = useState(false);
+  function captureLocation() {
+    try {
+      if (!navigator.geolocation) return;
+      setCapturing(true);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => { setForm(f => ({ ...f, lat: pos.coords.latitude, lng: pos.coords.longitude })); setCapturing(false); },
+        () => setCapturing(false)
+      );
+    } catch (e) { setCapturing(false); }
+  }
+  return (
+    <div>
+      <BackHeader title="บันทึกการติดตาม" onBack={onCancel} />
+      <div className="card-cut" style={S.formCard}>
+        <Field label="ประเภทการติดตาม">
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {Object.entries(ACTIVITY_META).map(([k, m]) => (
+              <button key={k} className={"chip" + (form.activityType === k ? " chip-active" : "")} onClick={() => setForm({ ...form, activityType: k })}>{m.label}</button>
+            ))}
+          </div>
+        </Field>
+        <Field label="ผลการติดต่อ">
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {Object.entries(RESULT_META).map(([k, l]) => (
+              <button key={k} className={"chip" + (form.result === k ? " chip-active" : "")} onClick={() => setForm({ ...form, result: k })}>{l}</button>
+            ))}
+          </div>
+        </Field>
+        <Field label="วันเวลา"><input className="inp" type="datetime-local" value={form.activityDatetime} onChange={e => setForm({ ...form, activityDatetime: e.target.value })} /></Field>
+        <Field label="รายละเอียด"><textarea className="inp" rows={3} value={form.detail} onChange={e => setForm({ ...form, detail: e.target.value })} placeholder="สิ่งที่พูดคุย / สิ่งที่พบเจอ" /></Field>
+        {form.activityType === "field_visit" && (
+          <button className="btn-mini" style={{ alignSelf: "flex-start", marginBottom: 12 }} onClick={captureLocation}>
+            {capturing ? "กำลังระบุตำแหน่ง..." : form.lat ? "บันทึกพิกัดแล้ว ✓" : "บันทึกตำแหน่งปัจจุบัน"}
+          </button>
+        )}
+        <button className="btn-primary" style={{ width: "100%", marginTop: 8 }} onClick={() => onSubmit(form)}>บันทึกการติดตาม</button>
+      </div>
+    </div>
+  );
+}
+
+function AgreementForm({ onCancel, onSubmit }) {
+  const [form, setForm] = useState({ agreementDetail: "", agreementDate: todayISO(), agreedAmount: "", promisedPaymentDate: todayISO(), additionalCondition: "", attachmentDataUrl: null, attachmentName: null });
+  function handleFile(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setForm(f => ({ ...f, attachmentDataUrl: reader.result, attachmentName: file.name }));
+    reader.readAsDataURL(file);
+  }
+  return (
+    <div>
+      <BackHeader title="สร้างข้อตกลงใหม่" onBack={onCancel} />
+      <div className="card-cut" style={S.formCard}>
+        <Field label="รายละเอียดข้อตกลง *"><textarea className="inp" rows={2} value={form.agreementDetail} onChange={e => setForm({ ...form, agreementDetail: e.target.value })} /></Field>
+        <Field label="วันที่ทำข้อตกลง"><input className="inp" type="date" value={form.agreementDate} onChange={e => setForm({ ...form, agreementDate: e.target.value })} /></Field>
+        <Field label="จำนวนเงินที่ตกลงชำระ"><input className="inp" type="number" value={form.agreedAmount} onChange={e => setForm({ ...form, agreedAmount: e.target.value })} /></Field>
+        <Field label="วันที่นัดชำระ"><input className="inp" type="date" value={form.promisedPaymentDate} onChange={e => setForm({ ...form, promisedPaymentDate: e.target.value })} /></Field>
+        <Field label="เงื่อนไขเพิ่มเติม"><textarea className="inp" rows={2} value={form.additionalCondition} onChange={e => setForm({ ...form, additionalCondition: e.target.value })} /></Field>
+        <Field label="แนบรูปภาพ (ถ้ามี)"><input className="inp" type="file" accept="image/*" onChange={handleFile} /></Field>
+        <button className="btn-primary" style={{ width: "100%", marginTop: 8 }} disabled={!form.agreementDetail.trim()} onClick={() => onSubmit(form)}>บันทึกข้อตกลง</button>
+      </div>
+    </div>
+  );
+}
+
+function AuditLog({ logs }) {
+  return (
+    <div>
+      <SectionTitle title="ประวัติการทำรายการ" sub={`${logs.length} รายการล่าสุด`} />
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {logs.length === 0 && <EmptyState text="ยังไม่มีประวัติการทำรายการ" />}
+        {logs.map(l => (
+          <div key={l.id} className="card-cut" style={S.logRow}>
+            <div style={{ display: "flex", justifyContent: "space-between" }}>
+              <span style={{ fontFamily: "'JetBrains Mono',monospace", fontSize: 11, color: "#9aa0a8" }}>{new Date(l.ts).toLocaleString("th-TH")}</span>
+              <span style={{ fontSize: 11, color: "#f2a33c" }}>{l.actor}</span>
+            </div>
+            <div style={{ marginTop: 4, fontSize: 13 }}>{l.detail}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ================= small UI helpers =================
+
+function SectionTitle({ title, sub }) {
+  return <div style={{ marginBottom: 12 }}><div style={S.sectionTitle}>{title}</div>{sub && <div style={S.sectionSub}>{sub}</div>}</div>;
+}
+function StatCard({ icon, label, value, accent }) {
+  return (
+    <div className="card-cut" style={S.statCard}>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, color: accent || "#9aa0a8" }}>{icon}<span style={S.statLabel}>{label}</span></div>
+      <div style={{ ...S.statValue, color: accent || "#eef0f2" }}>{value}</div>
+    </div>
+  );
+}
+function EmptyState({ text }) { return <div style={S.empty}>{text}</div>; }
+function BackHeader({ title, onBack }) {
+  return <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}><button className="icon-btn" onClick={onBack}><ChevronLeft size={18} /></button><div style={S.sectionTitle}>{title}</div></div>;
+}
+function Field({ label, children, style }) {
+  return <div style={{ marginBottom: 12, ...style }}><label className="lbl">{label}</label>{children}</div>;
+}
+function InfoRow({ icon, label, value }) {
+  return <div style={S.infoRow}><span style={S.infoLabel}>{icon}{label}</span><span style={S.infoValue}>{value}</span></div>;
+}
+function BottomNav({ view, setView }) {
+  const items = [
+    ["dashboard", <Home size={19} />, "ภาพรวม"],
+    ["map", <MapIcon size={19} />, "แผนที่"],
+    ["debtors", <Users size={19} />, "ลูกหนี้"],
+    ["add", <PlusCircle size={21} />, "เพิ่ม"],
+    ["log", <FileClock size={19} />, "ประวัติ"],
+  ];
+  return (
+    <div style={S.bottomNav}>
+      {items.map(([key, icon, label]) => (
+        <button key={key} onClick={() => setView(key)} style={{ ...S.navBtn, color: view === key ? "#f2a33c" : "#9aa0a8" }}>{icon}<span style={S.navLabel}>{label}</span></button>
+      ))}
+    </div>
+  );
+}
+
+// ================= styles =================
+
+const CSS = `
+@import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap');
+* { box-sizing: border-box; }
+.lbl { display:block; font-size:12px; color:#9aa0a8; margin-bottom:6px; font-family:'Inter',sans-serif; }
+.inp { width:100%; background:#1c1e22; border:1px solid #33373d; color:#eef0f2; padding:10px 12px; font-size:14px; font-family:'Inter',sans-serif; outline:none; }
+.inp:focus { border-color:#f2a33c; }
+.btn-primary { background:#f2a33c; color:#16171a; border:none; padding:12px 16px; font-weight:700; font-size:14px; font-family:'Inter',sans-serif; cursor:pointer; clip-path: polygon(0 0, 100% 0, 100% 100%, 12px 100%, 0 calc(100% - 12px)); }
+.btn-primary:disabled { opacity:0.4; cursor:not-allowed; }
+.btn-mini { background:transparent; color:#f2a33c; border:1px solid #f2a33c; padding:6px 10px; font-size:12px; font-weight:600; cursor:pointer; }
+.icon-btn { background:#1c1e22; border:1px solid #33373d; color:#eef0f2; width:36px; height:36px; display:flex; align-items:center; justify-content:center; cursor:pointer; text-decoration:none; }
+.chip { background:#1c1e22; border:1px solid #33373d; color:#9aa0a8; padding:7px 12px; font-size:12px; white-space:nowrap; cursor:pointer; font-family:'Inter',sans-serif; }
+.chip-active { border-color:#f2a33c; color:#f2a33c; background:#f2a33c15; }
+.card-cut { background:#1c1e22; border:1px solid #2a2d33; clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px); padding:14px; cursor:default; }
+.badge-cut { clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px); }
+.leaflet-popup-content-wrapper { background:#eef0f2; }
+`;
+
+const S = {
+  appBg: { minHeight: "100vh", background: "#121316", color: "#eef0f2", fontFamily: "'Inter',sans-serif", paddingBottom: 76 },
+  content: { padding: "12px 14px 24px" },
+  loadingText: { padding: 40, textAlign: "center", color: "#9aa0a8" },
+  loginWrap: { minHeight: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 },
+  loginBadge: { background: "#f2a33c", color: "#16171a", fontFamily: "'Bebas Neue',sans-serif", fontSize: 22, padding: "6px 14px", marginBottom: 18 },
+  loginTitle: { fontFamily: "'Bebas Neue',sans-serif", fontSize: 30, letterSpacing: 1 },
+  loginSub: { color: "#9aa0a8", fontSize: 13, marginTop: 4, marginBottom: 22, textAlign: "center" },
+  loginCard: { width: "100%", maxWidth: 360 },
+  loginHint: { color: "#6b7280", fontSize: 11, marginTop: 20, textAlign: "center", maxWidth: 300 },
+  topbar: { position: "sticky", top: 0, zIndex: 10, background: "#16171a", borderBottom: "1px solid #2a2d33", padding: "12px 14px", display: "flex", justifyContent: "space-between", alignItems: "center" },
+  topbarLeft: { display: "flex", alignItems: "center", gap: 10 },
+  miniBadge: { background: "#f2a33c", color: "#16171a", fontFamily: "'Bebas Neue',sans-serif", fontSize: 14, padding: "3px 8px" },
+  topbarTitle: { fontFamily: "'Bebas Neue',sans-serif", fontSize: 17, letterSpacing: 0.5 },
+  topbarSub: { fontSize: 11, color: "#9aa0a8" },
+  errorBar: { position: "absolute", top: "100%", left: 0, right: 0, background: "#e5484d", color: "#fff", fontSize: 12, padding: "6px 14px" },
+  notiBadge: { position: "absolute", top: -4, right: -4, background: "#e5484d", color: "#fff", fontSize: 9, fontWeight: 700, minWidth: 16, height: 16, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", padding: "0 3px" },
+  sectionTitle: { fontFamily: "'Bebas Neue',sans-serif", fontSize: 22, letterSpacing: 0.5 },
+  sectionSub: { fontSize: 12, color: "#9aa0a8", marginTop: 2 },
+  cardGrid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 22 },
+  statCard: { display: "flex", flexDirection: "column", gap: 8 },
+  statLabel: { fontSize: 11, color: "#9aa0a8" },
+  statValue: { fontFamily: "'JetBrains Mono',monospace", fontSize: 20, fontWeight: 700 },
+  searchRow: { display: "flex", alignItems: "center", gap: 8, background: "#1c1e22", border: "1px solid #33373d", padding: "8px 12px", marginBottom: 10 },
+  debtorRow: { display: "flex", alignItems: "center", gap: 10, justifyContent: "space-between" },
+  debtorName: { fontSize: 15, fontWeight: 600 },
+  debtorMeta: { fontSize: 12, color: "#9aa0a8", marginTop: 2 },
+  statusPill: { fontSize: 11, fontWeight: 700, padding: "5px 10px", border: "1px solid", whiteSpace: "nowrap" },
+  formCard: { display: "flex", flexDirection: "column" },
+  totalBox: { background: "#f2a33c15", border: "1px solid #f2a33c", padding: "10px 12px", fontSize: 14, marginTop: 4 },
+  tableWrap: { display: "flex", flexDirection: "column", gap: 4, borderTop: "1px solid #2a2d33", paddingTop: 8 },
+  instRow: { display: "grid", gridTemplateColumns: "50px 70px 1fr 90px", gap: 6, fontSize: 12, fontFamily: "'JetBrains Mono',monospace", color: "#eef0f2", padding: "3px 0" },
+  instNo: { color: "#9aa0a8" },
+  instDate: { color: "#9aa0a8" },
+  instAmt: { textAlign: "right" },
+  subHeading: { fontSize: 12, color: "#9aa0a8", marginBottom: 6, borderTop: "1px solid #2a2d33", paddingTop: 8 },
+  paymentRow: { display: "flex", justifyContent: "space-between", fontSize: 12, fontFamily: "'JetBrains Mono',monospace", padding: "3px 0" },
+  empty: { color: "#6b7280", fontSize: 13, padding: "20px 0", textAlign: "center" },
+  infoRow: { display: "flex", justifyContent: "space-between", gap: 12, padding: "9px 0", borderBottom: "1px solid #2a2d33", fontSize: 13 },
+  infoLabel: { display: "flex", alignItems: "center", gap: 6, color: "#9aa0a8" },
+  infoValue: { textAlign: "right", flex: 1 },
+  timelineWrap: { display: "flex", flexDirection: "column", gap: 12 },
+  timelineItem: { display: "flex", gap: 10 },
+  timelineDot: { width: 26, height: 26, minWidth: 26, borderRadius: "50%", background: "#f2a33c22", border: "1px solid #f2a33c", color: "#f2a33c", display: "flex", alignItems: "center", justifyContent: "center" },
+  logRow: { padding: 12 },
+  bottomNav: { position: "fixed", bottom: 0, left: 0, right: 0, background: "#16171a", borderTop: "1px solid #2a2d33", display: "flex", justifyContent: "space-around", padding: "8px 0 10px" },
+  navBtn: { background: "none", border: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: 3, cursor: "pointer" },
+  navLabel: { fontSize: 10 },
+};
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<AppWithBoundary />);
+</script>
+<script>
+  // Manually transform with the CLASSIC JSX runtime (uses global React.createElement)
+  // instead of relying on Babel's auto script-tag scanning, which on recent Babel
+  // standalone versions defaults to the "automatic" runtime and emits an
+  // `import ... from "react/jsx-runtime"` statement — that breaks here since this
+  // is a plain classic script, not an ES module.
+  const __src = document.getElementById("app-source").textContent;
+  const __out = Babel.transform(__src, { presets: [["react", { runtime: "classic" }]] }).code;
+  const __script = document.createElement("script");
+  __script.textContent = __out;
+  document.body.appendChild(__script);
+</script>
+
+<!-- Service worker for basic installability (optional, best-effort) -->
+<script>
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  });
+}
+</script>
+</body>
+</html>
